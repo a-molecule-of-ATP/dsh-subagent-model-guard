@@ -1,5 +1,27 @@
 # 子智能体模型路由守卫（dsh-subagent-model-guard）
 
+> ## ⚠️ 已停止维护（2026-12-13）
+>
+> 最后发布版本：**v0.2.2**。此后本仓库只做勘误，不再接受功能变更。
+>
+> **为什么停**：DSH 0.2.3 起，子智能体的模型选择改为每次调用读取 Host 设置（提交 `7622766`），
+> 本插件的两个替身工具失去了主要存在理由。
+>
+> **为什么不能再这样用**：替身工具注册在 **Agent 自己的上下文**里，不随插件销毁。插件重载后，
+> Agent 里留下的是旧版本的闭包，新版本又注册了一份。在 DSH 0.3.x 上，旧闭包仍按 0.2.x 的
+> `current()` 读取名单，而 0.3.0 已移除该方法，于是它判定「没有名单」、`active()` 恒为 `false`，
+> **四个入口全部静默放行**——与此同时 `guard_selfcheck` 仍显示 `active=true`。
+>
+> 实测（DSH `0.3.0-rc.1`）：`guard_selfcheck` 报告 `workbuddy/hy4flash` 会被拒绝，
+> 实际派发却成功启动。
+>
+> **替代路径**
+>
+> - **DSH 0.3.x**：改用 [dsh-inherit-guard](https://github.com/a-molecule-of-ATP/dsh-inherit-guard)。
+>   它只保留 `agent/created` 一个钩子，只校验「省略模型时实际会跑的那条路由」，不向任何外部上下文注册工具。
+> - **DSH < 0.3.x，且确实需要替身工具绕开会话快照**：固定 **v0.2.2** 仍然可用。
+> - **继续用本版本上 0.3.x**：不建议。上面那个静默放行会一直存在，且不会有提示。
+
 一个为 DeepSeek Harness 的「派发子智能体」把门的 DSH 插件：按 provider/model 白名单拦截子智能体路由，堵住「省略模型就静默回退父级模型」这条绕过口子，并可选替换官方 `subagent` 工具让新上架模型立即可用。**它不新增业务工具，只守卫与替换已有的派发能力，另提供一个只读诊断工具。**
 
 ## 为什么做这个
@@ -68,6 +90,13 @@ DSH 的子智能体派发有两处与「实际运行的是哪个模型」有关�
 > 原第 13 项 `cwd` 设置已删除：`cwd` 不再是一个设置项，替身 `subagent` 工具的 `cwd` 参数现在始终可用，无需先开启某个设置。
 
 ## 已知限制 / 注意事项
+
+### 0.3.x 上的静默放行（未修复，见页首说明）
+
+根因是注册生命周期，不是判定逻辑：`registerReplacement()` 把替身工具注册进 `agent.ctx`，
+插件重载不会带走它，于是 Agent 继续调用旧版本的闭包。`stress.mjs` 在单进程内完成注册与断言，
+覆盖不到这种「跨两次 apply」的残留——这也是它一直没被测试抓到原因。
+
 
 - **vendored 依赖**：`node_modules/@deepseek-ai/schemastery` 与 `@deepseek-ai/cosmokit` 随包附带（见 `VENDORED.md`），只能用 `link:` 安装；`npm pack` / 仓库安装会丢掉 `node_modules` 导致配置表单失效。升级 DSH 后需从新 `app.asar` 重新提取对齐版本。
 - **执行点有取舍**：`agent-created` 被拒会留下一个空 session 记录；`start-activation` 依赖内部 `internal/get` 服务，可能在未来 DSH 版本变动；按需选择 `both`。
