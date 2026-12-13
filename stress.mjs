@@ -146,7 +146,12 @@ function makeCtx({ subagentCalls = [], official = DEFAULT_OFFICIAL } = {}) {
   // A default official list is installed so that "an ordinary allowed route"
   // is the baseline; `official: null` opts out (service unavailable).
   if (official !== null) {
-    services.subagentModelSelection = { current: () => official };
+    // Both shapes, because the plugin must work against 0.2.x and 0.3.x:
+    // `allowedRoutes()` returns undefined when disabled, `current()` reports a flag.
+    services.subagentModelSelection = {
+      allowedRoutes: () => (official?.enabled === true ? official.allowedModels : undefined),
+      current: () => official,
+    };
   }
   // Global (non-scoped) tool registrations, e.g. the read-only guard_selfcheck.
   const globalRegistrations = new Map();
@@ -449,6 +454,51 @@ await checkAsync('list replacement: both switches on registers both tools', asyn
 
 log.push('');
 
+log.push('=== official allow-list: 0.3.x shape ===');
+
+await checkAsync('allowedRoutes(): a listed route is allowed and an unlisted one is refused', async () => {
+  const ctx = withOfficial({ enabled: true, allowedModels: [{ provider: 'official', model: 'm1' }] },
+    undefined, 'allowedRoutes');
+  apply(ctx, config({ replaceSubagentTool: false }));
+  const agent = makeAgent({ provider: 'official', model: 'm1' });
+  ctx.emitAgentCreated(agent);
+  assert(agent.restrictions.length === 0, 'a listed route must not be refused');
+  const bad = makeAgent({ provider: 'official', model: 'm2' });
+  await assertRejects(() => ctx.emitAgentCreated(bad), /not allowed|不在/);
+});
+
+await checkAsync('allowedRoutes() returning undefined means disabled, not empty', async () => {
+  // 0.3.x spells "disabled" as undefined. Treating it as an empty allow-list
+  // would refuse every delegation — the failure mode this test exists for.
+  const ctx = withOfficial({ enabled: false, allowedModels: [] }, undefined, 'allowedRoutes');
+  apply(ctx, config({ replaceSubagentTool: false }));
+  const agent = makeAgent({ provider: 'any', model: 'whatever' });
+  ctx.emitAgentCreated(agent);
+  assert(agent.restrictions.length === 0, 'a disabled setting must not refuse anything');
+  assert(ctx.globalRegistrations.has('guard_selfcheck'), 'selfcheck tool missing');
+});
+
+await checkAsync('allowedRoutes() throwing keeps the guard inactive (fail open)', async () => {
+  const ctx = withOfficial({ enabled: true, allowedModels: [] }, 'INVALID_MODEL_SELECTION_SETTINGS', 'allowedRoutes');
+  apply(ctx, config({ replaceSubagentTool: false }));
+  const agent = makeAgent({ provider: 'any', model: 'whatever' });
+  ctx.emitAgentCreated(agent);
+  assert(agent.restrictions.length === 0, 'a throwing read must fail open');
+  const warns = ctx.logs.filter((line) => line.includes('读取官方子智能体白名单失败'));
+  assert(warns.length === 1, `expected exactly one degradation warning, got ${warns.length}`);
+});
+
+await checkAsync('legacy current() shape still decides identically', async () => {
+  const ctx = withOfficial({ enabled: true, allowedModels: [{ provider: 'official', model: 'm1' }] },
+    undefined, 'current');
+  apply(ctx, config({ replaceSubagentTool: false }));
+  const agent = makeAgent({ provider: 'official', model: 'm1' });
+  ctx.emitAgentCreated(agent);
+  assert(agent.restrictions.length === 0, 'legacy shape: listed route must pass');
+  const bad = makeAgent({ provider: 'official', model: 'm2' });
+  await assertRejects(() => ctx.emitAgentCreated(bad), /not allowed|不在/);
+});
+
 log.push('=== gate: agent/created (A) ===');
 
 await check('gate A: denied route throws that fails creation', () => {
@@ -526,11 +576,20 @@ log.push('=== official allow-list is the only source of truth ===');
  *   service that exposes no `current()`.
  * @param throwing - when set, `current()` throws this message instead.
  */
-function withOfficial(current, throwing) {
+function withOfficial(current, throwing, shape = 'current') {
   const ctx = makeCtx({ official: null });
   const originalGet = ctx.get;
   ctx.get = (name) => {
     if (name !== 'subagentModelSelection') return originalGet(name);
+    if (shape === 'allowedRoutes') {
+      // 0.3.x: no `current()` at all, and "disabled" is spelled `undefined`.
+      return {
+        allowedRoutes() {
+          if (throwing !== undefined) throw new Error(throwing);
+          return current?.enabled === true ? current.allowedModels : undefined;
+        },
+      };
+    }
     return {
       current() {
         if (throwing !== undefined) throw new Error(throwing);

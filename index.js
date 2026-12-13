@@ -300,6 +300,20 @@ function resolveDelegationRoute(args, parent) {
  * @param warnOnce - reports a single degradation instead of failing silently.
  * @returns the official routes, or `[]` when unavailable or disabled.
  */
+/**
+ * Normalise a route list from either service shape into the plugin's note form.
+ *
+ * @param routes - candidate list; anything that is not a complete provider/model
+ *   pair is dropped rather than guessed at.
+ * @returns the plugin's `{ provider, model, note }` form.
+ */
+function normalizeOfficialRoutes(routes) {
+  const list = Array.isArray(routes) ? routes : [];
+  return list
+    .filter((entry) => entry && typeof entry.provider === 'string' && typeof entry.model === 'string')
+    .map((entry) => ({ provider: entry.provider, model: entry.model, note: '官方' }));
+}
+
 function officialRoutes(ctx, warnOnce) {
   let service;
   try {
@@ -308,8 +322,29 @@ function officialRoutes(ctx, warnOnce) {
     warnOnce('读取 subagentModelSelection 服务失败，官方白名单不可用', error);
     return [];
   }
-  if (!service || typeof service.current !== 'function') {
+  if (!service) {
     warnOnce('subagentModelSelection 服务不可用，本次只按本插件的 routes 校验');
+    return [];
+  }
+
+  // DSH >= 0.3.0 exposes one live method. `undefined` means the setting is
+  // DISABLED, which imposes no restriction — mapping that to an empty list would
+  // refuse every delegation instead of allowing them.
+  if (typeof service.allowedRoutes === 'function') {
+    let routes;
+    try {
+      routes = service.allowedRoutes();
+    } catch (error) {
+      warnOnce('读取官方子智能体白名单失败，本次只按本插件的 routes 校验', error);
+      return [];
+    }
+    if (routes === undefined) return [];
+    return normalizeOfficialRoutes(routes);
+  }
+
+  // DSH <= 0.2.3 exposes `current()`, which reports its own enabled flag.
+  if (typeof service.current !== 'function') {
+    warnOnce('subagentModelSelection 服务不可用（缺少 allowedRoutes()/current()）');
     return [];
   }
   let current;
@@ -322,10 +357,7 @@ function officialRoutes(ctx, warnOnce) {
     return [];
   }
   if (current?.enabled !== true) return [];
-  const allowed = Array.isArray(current?.allowedModels) ? current.allowedModels : [];
-  return allowed
-    .filter((entry) => entry && typeof entry.provider === 'string' && typeof entry.model === 'string')
-    .map((entry) => ({ provider: entry.provider, model: entry.model, note: '官方' }));
+  return normalizeOfficialRoutes(current?.allowedModels);
 }
 
 /**
@@ -596,56 +628,82 @@ export function apply(ctx, config) {
 
         // ── official allow-list: three distinguishable outcomes ────────
         // 1) service missing/unusable → available:false + error
-        // 2) enabled=false            → available:true, enabled:false, no error, routes:[]
-        // 3) enabled with empty list  → current() throws → available:true + error, routes:[]
+        // 2) setting disabled         → available:true, enabled:false, no error, routes:[]
+        //    (0.3.0 reports it as `allowedRoutes() === undefined`)
+        // 3) enabled with empty list  → throws → available:true + error, routes:[]
         const officialAllowList = { available: false, enabled: false, routes: [] };
         const officialHint = '检查 subagentModelSelection 是否挂载、enabled 是否为 true、allowedModels 是否非空';
+        const message = (error) => (error instanceof Error ? error.message : String(error));
         try {
           let service;
           try {
             service = ctx.get('subagentModelSelection');
           } catch (error) {
-            officialAllowList.error = `读取服务失败：${error instanceof Error ? error.message : String(error)}`;
+            officialAllowList.error = `读取服务失败：${message(error)}`;
           }
-          if (!service || typeof service.current !== 'function') {
+          const hasNew = service !== undefined && service !== null
+            && typeof service.allowedRoutes === 'function';
+          const hasOld = service !== undefined && service !== null
+            && typeof service.current === 'function';
+          if (!hasNew && !hasOld) {
             if (officialAllowList.error === undefined) {
-              officialAllowList.error = 'subagentModelSelection 服务不可用（未挂载或缺少 current()）';
+              officialAllowList.error = 'subagentModelSelection 服务不可用（未挂载或缺少 allowedRoutes()/current()）';
             }
             checks.push({ name: 'officialAllowList', ok: false, detail: officialAllowList.error, hint: officialHint });
           } else {
             officialAllowList.available = true;
-            let current;
-            try {
-              current = service.current();
-            } catch (error) {
-              officialAllowList.error = `current() 抛错：${error instanceof Error ? error.message : String(error)}`;
-              checks.push({ name: 'officialAllowList', ok: false, detail: officialAllowList.error, hint: officialHint });
-              current = undefined;
+            // Which shape answered: the two differ in how "disabled" is spelled,
+            // and that difference is exactly what a stale plugin gets wrong.
+            officialAllowList.api = hasNew ? 'allowedRoutes' : 'current';
+            let failure;
+            let enabled;
+            let routes = [];
+            if (hasNew) {
+              let value;
+              try {
+                value = service.allowedRoutes();
+              } catch (error) {
+                failure = `allowedRoutes() 抛错：${message(error)}`;
+              }
+              if (failure === undefined) {
+                if (value === undefined) {
+                  enabled = false;
+                } else {
+                  enabled = true;
+                  routes = normalizeOfficialRoutes(value);
+                }
+              }
+            } else {
+              let current;
+              try {
+                current = service.current();
+              } catch (error) {
+                failure = `current() 抛错：${message(error)}`;
+              }
+              if (failure === undefined) {
+                enabled = current?.enabled === true;
+                routes = enabled ? normalizeOfficialRoutes(current.allowedModels) : [];
+              }
             }
-            if (current !== undefined) {
-              officialAllowList.enabled = current?.enabled === true;
-              if (!officialAllowList.enabled) {
-                // A disabled official list imposes NO restriction. This is a
-                // normal state, so there is deliberately no `error` field.
-                checks.push({
+            if (failure !== undefined) {
+              officialAllowList.error = failure;
+              checks.push({ name: 'officialAllowList', ok: false, detail: failure, hint: officialHint });
+            } else {
+              officialAllowList.enabled = enabled === true;
+              officialAllowList.routes = routes;
+              checks.push(officialAllowList.enabled
+                ? {
+                  name: 'officialAllowList', ok: true,
+                  detail: `官方白名单生效，${routes.length} 条：${brief(routes)}`, hint: officialHint,
+                }
+                : {
                   name: 'officialAllowList', ok: true,
                   detail: '官方白名单已禁用（enabled=false），不施加限制', hint: officialHint,
                 });
-              } else {
-                const allowed = Array.isArray(current.allowedModels) ? current.allowedModels : [];
-                officialAllowList.routes = allowed
-                  .filter((entry) => entry && typeof entry.provider === 'string' && typeof entry.model === 'string')
-                  .map((entry) => ({ provider: entry.provider, model: entry.model }));
-                checks.push({
-                  name: 'officialAllowList', ok: true,
-                  detail: `官方白名单生效，${officialAllowList.routes.length} 条：${brief(officialAllowList.routes)}`,
-                  hint: officialHint,
-                });
-              }
             }
           }
         } catch (error) {
-          officialAllowList.error = `读取官方白名单失败：${error instanceof Error ? error.message : String(error)}`;
+          officialAllowList.error = `读取官方白名单失败：${message(error)}`;
           checks.push({ name: 'officialAllowList', ok: false, detail: officialAllowList.error, hint: officialHint });
         }
 

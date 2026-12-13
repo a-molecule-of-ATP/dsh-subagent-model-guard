@@ -19,7 +19,7 @@ The two right-hand exits differ: an unresolvable route passes through with a log
 ## The allow-list is the official one
 
 This plugin keeps **no list of its own**. On every dispatch it reads the DSH
-subagent model selection (`allowedModels`, via `subagentModelSelection.current()`),
+subagent model selection (`allowedModels`; read through `allowedRoutes()` on 0.3.x, falling back to `current()` on 0.2.x, where the newer API spells "disabled" as `undefined`),
 so an edit in the DSH settings takes effect immediately without a reload.
 
 That leaves exactly one place to decide who may be delegated to:

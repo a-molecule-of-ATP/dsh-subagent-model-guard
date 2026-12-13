@@ -26,7 +26,7 @@ DSH 的子智能体派发有两处与「实际运行的是哪个模型」有关�
 - **审计与拒绝记录**：可选的每步审计（`auditEveryStep`，只记不拦）与内存中的最近拒绝记录（`recentDenialLimit`，绝不落盘，因为包含模型名）；审计可按 `auditDedupeMs` 去重。
 - **只读自检工具 `guard_selfcheck`**：严格只读、不改任何状态。它报告本插件实例的当前生效状态（严格/启用标志、enforcement 模式、官方白名单的读取结果、闸门与替换工具安装情况、最近拒绝计数），供排查「某个路由为何被放行或拒绝」。唯一的参数是可选的 `route`（`"provider/model"`）——传了它就在**不派发**的情况下回答「这条路由现在会不会被放行、为什么」。它是诊断工具，不是业务工具。
 
-**放行依据只有 DSH 官方的子智能体白名单**：每次派发实时读取 `subagentModelSelection` 服务的 `allowedModels`。官方列表为空、官方关闭、或服务不可用时不拦截（与 DSH 原生行为一致）。本插件不维护自己的白名单、黑名单，也不支持通配符——要封禁某个模型，请到官方设置里把它删掉。
+**放行依据只有 DSH 官方的子智能体白名单**：每次派发实时读取 `subagentModelSelection` 服务——0.3.x 用 `allowedRoutes()`（返回 `undefined` 表示官方已关闭），0.2.x 回退到 `current()`；两种形状的「关闭」语义不同，插件分别处理，不会把「关闭」误当成「空名单」。官方列表为空、官方关闭、或服务不可用时不拦截（与 DSH 原生行为一致）。本插件不维护自己的白名单、黑名单，也不支持通配符——要封禁某个模型，请到官方设置里把它删掉。
 
 它带**设置页**（8 项）：总开关 `strict`、错误信息是否暴露名单、审计与去重、执行点（三选一）、是否用替身工具。名单不在这里配——去 DSH 官方设置里改。
 
@@ -72,7 +72,7 @@ DSH 的子智能体派发有两处与「实际运行的是哪个模型」有关�
 - **vendored 依赖**：`node_modules/@deepseek-ai/schemastery` 与 `@deepseek-ai/cosmokit` 随包附带（见 `VENDORED.md`），只能用 `link:` 安装；`npm pack` / 仓库安装会丢掉 `node_modules` 导致配置表单失效。升级 DSH 后需从新 `app.asar` 重新提取对齐版本。
 - **执行点有取舍**：`agent-created` 被拒会留下一个空 session 记录；`start-activation` 依赖内部 `internal/get` 服务，可能在未来 DSH 版本变动；按需选择 `both`。
 - **替换工具仅覆盖 `subagent`**：`subagent_fork` 因 provider 语义不同刻意不替换；`tools/pre-execute` 层仍会对官方 `subagent_fork` 给出拒绝说明，但它本身不会被替身工具接管。替身工具支持 `cwd` 参数（始终可用），但不支持 `fork` provider。
-- **官方白名单读取依赖 `subagentModelSelection` 服务**；服务不可用、官方 `enabled` 未开启（`enabled !== true`）或其 `current()` 抛错时，本次**不施加任何限制**（fail-open），并通过 `ctx.logger` 单次告警。
+- **官方白名单读取依赖 `subagentModelSelection` 服务**（兼容 0.3.x 的 `allowedRoutes()` 与 0.2.x 的 `current()`）；服务不可用、官方 `enabled` 未开启（`enabled !== true`）或其 `current()` 抛错时，本次**不施加任何限制**（fail-open），并通过 `ctx.logger` 单次告警。
 - **拒绝记录不落盘**：`recentDenialLimit` 只影响内存缓冲，重启即清空——这是刻意设计（模型名属于隐私）。`guard_selfcheck` 读取的拒绝计数同样只反映当前进程内存。
 - `guard_selfcheck` 只报告状态、不修改任何配置或队列；即使某个配置引用或服务损坏，其外层捕获也保证它不会抛错（会以 `ok:false` 的 check 呈现）。
 
